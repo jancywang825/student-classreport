@@ -16,7 +16,8 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from report_content import build_student_record, build_blocks  # noqa: E402
+from report_content import (build_student_record, build_blocks,  # noqa: E402
+                            resolve_attendance)
 
 DIM_DATA = "数据是否正确"
 DIM_LOGIC = "前后逻辑一致"
@@ -105,12 +106,12 @@ def _check_student(name, rec, blocks, att, bb_raw, ck, html_seg):
     elif q["grade"] is not None:
         ck.fail(DIM_DATA, "评级分档", name, "无批改题却有评级")
 
-    is_attend = bool(att.get("isAttend")) if att else False
-    is_playback = bool(att.get("isPlayback")) if att else False
+    # v2.2：出勤判定与小黑板优先逻辑保持一致（联席权限受限修复）
+    is_attend, is_playback = resolve_attendance(att, bb_raw)
     exp_att = "准时到课" if is_attend else ("看回放" if is_playback else "未出勤")
     if _metric(rec, "出勤") != exp_att:
         ck.fail(DIM_DATA, "出勤状态", name,
-                f"指标卡 {_metric(rec,'出勤')} ≠ 考勤记录 {exp_att}")
+                f"指标卡 {_metric(rec,'出勤')} ≠ 判定结果 {exp_att}")
 
     # 照片：接口唯一照片 = 展示照片，且无重复
     src = [r.get("imageUrl") for r in (bb_raw or [])
@@ -178,7 +179,7 @@ def _check_student(name, rec, blocks, att, bb_raw, ck, html_seg):
 
     # 总结分模块题数 = 各分区实际题数
     for m in rec["summary_modules"]:
-        for k, label in (("correct", "全部正确"), ("wrong", "有错需订正"),
+        for k, label in (("correct", "正确"), ("wrong", "有错需订正"),
                          ("blank", "未作答")):
             if m["text"].startswith(label + " · "):
                 mm = re.match(r".*?· (\d+) 题", m["text"])
@@ -304,7 +305,7 @@ def _check_student(name, rec, blocks, att, bb_raw, ck, html_seg):
         ck.fail(DIM_LOGIC, "强调收敛", name, "「」知识点 / 方法未着色强调")
 
     # v1.8 总结题名配色对齐：每个分类行的「」题名须与该行标签同色
-    row_labels = {"全部正确": "#0AA860", "有错需订正": "#D08A3E",
+    row_labels = {"正确": "#0AA860", "有错需订正": "#D08A3E",
                   "未作答": "#4A7FB5"}
     for m in rec["summary_modules"]:
         label = next((frag for frag, _c in m.get("hl", [])
@@ -398,7 +399,7 @@ def _check_html(html, n_students, recs, ck):
     for row in re.findall(r'<div class="bullet hl-bullet">• (.*?)</div>', html, re.S):
         lm = re.search(
             r'<span class="hl" style="color:(#[0-9A-Fa-f]{6})">'
-            r'(全部正确|有错需订正|未作答)</span>', row)
+            r'(正确|有错需订正|未作答)</span>', row)
         if not lm:
             continue
         label_color, label = lm.group(1), lm.group(2)

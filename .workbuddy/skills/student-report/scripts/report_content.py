@@ -439,6 +439,55 @@ def accuracy_value(correct, total) -> str:
     return f"{round(correct * 100 / total)}%"
 
 
+def has_effective_blackboard(bb) -> bool:
+    """是否有「有效作答」的小黑板记录（v2.2 出勤判定依据）。
+
+    有效作答 = 至少一条记录的 analysisResult 能解析出题目，
+    与 v1.5 的 no_participation（空 analysisResult）判定保持一致。
+    仅有一张黑屏图 / 空占位记录不算有效作答。
+    """
+    records = bb if isinstance(bb, list) else ([bb] if bb else [])
+    for rec in records:
+        if not isinstance(rec, dict):
+            continue
+        raw = rec.get("analysisResult")
+        items = []
+        if isinstance(raw, list):
+            items = raw
+        elif isinstance(raw, dict):
+            for k in ("list", "items", "problems", "details"):
+                if isinstance(raw.get(k), list):
+                    items = raw[k]
+                    break
+            else:
+                items = [raw]
+        elif isinstance(raw, str) and raw.strip():
+            parsed = _try_json(raw)
+            if isinstance(parsed, list):
+                items = parsed
+            elif isinstance(parsed, dict):
+                items = [parsed]
+        if any(isinstance(p, dict) for p in items):
+            return True
+    return False
+
+
+def resolve_attendance(attend: dict | None, bb) -> tuple:
+    """判定出勤状态（v2.2）：小黑板有效作答优先，否则回退后端考勤。
+
+    返回 (is_attend, is_playback)：
+      - 有有效小黑板作答 → (True, False)，即使后端因联席权限未返回；
+      - 无小黑板 → 后端 isAttend / isPlayback 原值；
+      - 空占位小黑板不视为证据，仍走后端。
+    注意：小黑板只证明「已出勤」，不应把看回放误改为准时到课。
+    """
+    if has_effective_blackboard(bb):
+        return True, False
+    is_attend = bool(attend.get("isAttend")) if attend else False
+    is_playback = bool(attend.get("isPlayback")) if attend else False
+    return is_attend, is_playback
+
+
 def build_student_record(student: dict, lesson: dict, attend: dict | None,
                          bb: dict | None, question_index: dict | None = None) -> dict:
     """把一名学生的原始数据归一化为内容构建所需的 record。"""
@@ -454,8 +503,8 @@ def build_student_record(student: dict, lesson: dict, attend: dict | None,
                                    lesson.get("class_end") or "", class_date)
     info_date = class_time or "—"
 
-    is_attend = bool(attend.get("isAttend")) if attend else False
-    is_playback = bool(attend.get("isPlayback")) if attend else False
+    # v2.2：小黑板有效作答优先，否则回退后端考勤（联席权限受限修复）
+    is_attend, is_playback = resolve_attendance(attend, bb)
     grade = an.get("grade")
     stars = an.get("stars") or 0
     homework = an.get("homework")
@@ -578,7 +627,7 @@ def _summary_modules(cats: dict, correct, total, n_total) -> list:
             add(f"本次小黑板共 {n_total} 题（暂未批改）。",
                 (f"{n_total} 题", TONE["neutral"]))
     blocks = [
-        ("correct", "全部正确"),
+        ("correct", "正确"),
         ("wrong", "有错需订正"),
         ("blank", "未作答"),
     ]
@@ -634,7 +683,7 @@ def build_blocks(rec: dict) -> list:
     # 三类小黑板分区展示：全部正确 / 有错 / 未作答。
     # 文字按题归类；照片按轮次归类且一张只出现一次（parse_analysis 已去重）。
     cat_specs = [
-        ("correct", "correct", "小黑板 · 全部正确"),
+        ("correct", "correct", "小黑板 · 正确"),
         ("wrong", "wrong", "小黑板 · 有错待订正"),
         ("blank", "blank", "小黑板 · 未作答"),
     ]
