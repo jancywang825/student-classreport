@@ -509,6 +509,27 @@ table.ov-roster td.ov-c { text-align:center; }
   border-radius:14px; padding:22px 20px; margin-bottom:18px; position:relative; overflow:hidden; }
 .stu-band::after { content:""; position:absolute; right:-30px; top:-30px; width:120px; height:120px;
   background:rgba(255,255,255,.10); border-radius:50%; }
+/* v3.0 每个 tab 右上角「导出图片」 */
+.export-btn { position:absolute; top:14px; right:14px; z-index:3; display:inline-flex;
+  align-items:center; gap:5px; padding:5px 12px 5px 10px; border-radius:16px;
+  border:1px solid rgba(255,255,255,.55); background:rgba(255,255,255,.18); color:#fff;
+  font-size:12px; font-family:inherit; letter-spacing:.3px; cursor:pointer; line-height:1.6;
+  transition:background .15s; }
+.export-btn:hover { background:rgba(255,255,255,.32); }
+.export-btn:active { background:rgba(255,255,255,.42); }
+.export-btn:focus-visible { outline:2px solid #fff; outline-offset:1px; }
+.export-btn[disabled] { opacity:.72; cursor:default; }
+.export-btn svg { width:13px; height:13px; display:block; }
+#exp-toast { position:fixed; left:50%; bottom:26px; transform:translateX(-50%) translateY(10px);
+  background:rgba(24,32,28,.9); color:#fff; font-size:13px; padding:8px 16px; border-radius:18px;
+  opacity:0; pointer-events:none; transition:opacity .2s, transform .2s; z-index:130;
+  max-width:86vw; text-align:center; line-height:1.6; }
+#exp-toast.show { opacity:1; transform:translateX(-50%) translateY(0); }
+@media (max-width:560px){
+  .stu-band { padding-right:64px; }
+  .export-btn { padding:7px; border-radius:50%; }
+  .export-btn .exp-txt { display:none; }
+}
 .stu-title { font-size:22px; font-weight:700; letter-spacing:1px; }
 .stu-course { margin-top:8px; font-size:13px; font-weight:600; opacity:.95;
   line-height:1.6; letter-spacing:.3px; }
@@ -656,7 +677,7 @@ table.ov-roster tbody td.hs-cell { padding:6px 8px; }
   padding-top:14px; border-top:1px dashed #E6EAEE; line-height:1.7; }
 @media print { .switcher { display:none; } .student-report, .class-overview { display:block !important;
   page-break-after:always; } body { background:#fff; }
-  .lightbox, .hist-modal { display:none !important; } .xhb-row { break-inside:avoid; } }
+  .lightbox, .hist-modal, .export-btn, #exp-toast { display:none !important; } .xhb-row { break-inside:avoid; } }
 """
 
 JS = """
@@ -756,6 +777,111 @@ function closeHistory(){
   if(!document.querySelector('.lightbox.show')) document.body.style.overflow='';
 }
 document.addEventListener('keydown',function(e){ if(e.key==='Escape'){ closeZoom(); closeHistory(); } });
+/* v3.0 导出当前 tab 为 PNG：原生保存对话框（可重命名 + 选文件夹），不支持时回退为输入文件名后下载 */
+function _expToast(msg, ms){
+  var t=document.getElementById('exp-toast');
+  if(!t){ t=document.createElement('div'); t.id='exp-toast'; document.body.appendChild(t); }
+  t.textContent=msg; t.className='show';
+  clearTimeout(t._tm); t._tm=setTimeout(function(){ t.className=''; }, ms||2200);
+}
+function _expSafeName(s){
+  return String(s==null?'课堂报告':s).replace(/[\\\\/:*?"<>|\\r\\n\\t]+/g,'_')
+    .replace(/\\s+/g,' ').trim().slice(0,120)||'课堂报告';
+}
+function renderTabBlob(tab){
+  return new Promise(function(resolve,reject){
+    try{
+      var pad=18;
+      var rect=tab.getBoundingClientRect();
+      var cw=Math.round(rect.width), ch=Math.round(rect.height);
+      if(!cw||!ch){ reject(new Error('当前标签页未显示')); return; }
+      var box=document.createElement('div');
+      box.style.cssText='width:'+(cw+pad*2)+'px;padding:'+pad+'px;margin:0;box-sizing:border-box;'
+        +'background:#F4F6F8;color:#2B2F33;'
+        +'font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Hiragino Sans GB",sans-serif;'
+        +'line-height:1.8;letter-spacing:.3px;';
+      var st=document.createElement('style');
+      st.textContent=document.querySelector('style').textContent
+        +'\\n.student-report,.class-overview{display:block !important;}';
+      box.appendChild(st);
+      var clone=tab.cloneNode(true);
+      clone.classList.remove('active');
+      clone.style.display='block';
+      clone.removeAttribute('id');
+      var btns=clone.querySelectorAll('.export-btn');
+      for(var k=0;k<btns.length;k++){ btns[k].parentNode.removeChild(btns[k]); }
+      box.appendChild(clone);
+      var xml=new XMLSerializer().serializeToString(box);
+      var W=cw+pad*2, H=ch+pad*2;
+      var svg='<svg xmlns="http://www.w3.org/2000/svg" width="'+W+'" height="'+H+'" viewBox="0 0 '+W+' '+H+'">'
+        +'<foreignObject x="0" y="0" width="'+W+'" height="'+H+'">'+xml+'</foreignObject></svg>';
+      /* 用 data: URL 而非 blob: URL 载入快照：file:// 下 blob 源会被判跨源导致 canvas 被污染 */
+      var img=new Image();
+      img.onload=function(){
+        try{
+          var maxDim=30000, maxArea=2.4e8;
+          var scale=Math.min(2, maxDim/W, maxDim/H, Math.sqrt(maxArea/(W*H)));
+          if(!(scale>0)) scale=1;
+          var canvas=document.createElement('canvas');
+          canvas.width=Math.max(1,Math.round(W*scale));
+          canvas.height=Math.max(1,Math.round(H*scale));
+          var ctx=canvas.getContext('2d');
+          ctx.fillStyle='#F4F6F8'; ctx.fillRect(0,0,canvas.width,canvas.height);
+          ctx.drawImage(img,0,0,canvas.width,canvas.height);
+          canvas.toBlob(function(b){
+            if(b) resolve({blob:b, w:canvas.width, h:canvas.height});
+            else reject(new Error('Canvas 转 PNG 失败'));
+          }, 'image/png');
+        }catch(e){ reject(e); }
+      };
+      img.onerror=function(){ reject(new Error('渲染快照失败（浏览器不支持或内容过大）')); };
+      var fr=new FileReader();
+      fr.onload=function(){ img.src=fr.result; };
+      fr.onerror=function(){ reject(new Error('快照编码失败')); };
+      fr.readAsDataURL(new Blob([svg],{type:'image/svg+xml;charset=utf-8'}));
+    }catch(e){ reject(e); }
+  });
+}
+async function _savePng(blob, suggested){
+  if(window.showSaveFilePicker){
+    try{
+      var h=await window.showSaveFilePicker({
+        suggestedName:suggested,
+        types:[{description:'PNG 图片', accept:{'image/png':['.png']}}]
+      });
+      var w=await h.createWritable();
+      await w.write(blob); await w.close();
+      _expToast('已导出：'+h.name);
+      return;
+    }catch(err){
+      if(err && err.name==='AbortError') return;
+    }
+  }
+  var nm=window.prompt('请输入导出文件名（将保存到浏览器默认下载文件夹）', suggested);
+  if(nm===null) return;
+  nm=_expSafeName(String(nm).replace(/\\.png$/i,''))+'.png';
+  var a=document.createElement('a');
+  a.href=URL.createObjectURL(blob); a.download=nm;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(function(){ URL.revokeObjectURL(a.href); }, 15000);
+  _expToast('已导出到下载文件夹：'+nm, 3000);
+}
+async function exportTabImage(btn){
+  var tab=btn.closest('.student-report, .class-overview');
+  if(!tab) return;
+  if(btn.dataset.busy==='1') return;
+  var base=_expSafeName(btn.getAttribute('data-export-name')||'课堂报告')+'.png';
+  var old=btn.innerHTML;
+  btn.dataset.busy='1'; btn.disabled=true; btn.innerHTML='生成中…';
+  try{
+    var res=await renderTabBlob(tab);
+    await _savePng(res.blob, base);
+  }catch(e){
+    _expToast('导出失败：'+((e&&e.message)||e), 3200);
+  }finally{
+    btn.dataset.busy=''; btn.disabled=false; btn.innerHTML=old;
+  }
+}
 """
 
 PAGE_JS_HEAD = """
@@ -831,6 +957,19 @@ def _acc_color(acc: str) -> str:
 def _attr(t) -> str:
     """HTML 属性值转义（esc 基础上补引号）。"""
     return esc(t).replace('"', "&quot;")
+
+
+_EXPORT_ICON = (
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" '
+    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+    '<path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M4 20h16"/></svg>')
+
+
+def _export_btn(fname: str) -> str:
+    """v3.0 每个 tab 右上角「导出图片」按钮（文件名由 data-export-name 带入保存对话框）。"""
+    return (f'<button type="button" class="export-btn" data-export-name="{_attr(fname)}" '
+            f'onclick="exportTabImage(this)" title="导出当前报告为图片">'
+            f'{_EXPORT_ICON}<span class="exp-txt">导出图片</span></button>')
 
 
 def _history_cell(points: list, idx: int) -> str:
@@ -1039,6 +1178,7 @@ def render_class_overview_html(ov: dict, lesson: dict, product_name: str,
     return f"""
     <div class="class-overview active" id="stu-ov">
       <div class="stu-band">
+        {_export_btn(f"{course_full}_{class_seq}_班级整体概览")}
         <div class="stu-title">班级整体概览</div>
         <div class="stu-course">{esc(course_full)} · {esc(str(class_seq))}</div>
         <div class="stu-sub">全班 {n} 名学员的课堂出勤与小黑板作答汇总</div>
@@ -1065,6 +1205,10 @@ def render_html(data: dict, token: str | None, generated_at: str,
         recs.append(rec)
         blocks = build_blocks(rec)
         body = render_blocks_html(blocks, token)
+        # v3.0：学员 tab 头图右上角加「导出图片」
+        body = body.replace('<div class="stu-band">',
+                            '<div class="stu-band">' + _export_btn(
+                                f"{product_name or ''}_{class_seq}_{name}"), 1)
         bodies.append(f'<div class="student-report" id="stu-{i}">{body}</div>')
 
     # v2.4：班级整体概览置于切换器首位、默认首屏；v2.9 附带历史正确率曲线

@@ -3,9 +3,9 @@ name: student-report
 description: 生成学员阶段性学习报告（类型A PDF）与单次课堂报告（类型B PDF），并支持按课程+课节+联席/教务批量产出全班单次课堂报告（自包含 HTML，按学生姓名切换）。触发词：学员报告、阶段性学习报告、单次课堂报告、批量课堂报告、课堂反馈。老师对家长/学生汇报口吻。
 ---
 
-# 学员报告生成 Skill（demo 版 v2.7）
+# 学员报告生成 Skill（demo 版 v2.8）
 
-> 版本：v2.7（2026-12-23）班级概览「学员明细」新增「历史正确率」列（第 7 列）：每行一条迷你折线（全部有小黑板记录的讲次，正确率=做对÷全部题；出勤未作答=空心圈「未参与」，缺记录断点），点击弹出大号曲线图（坐标/日期/点值/图例）。新增 `BackendClient.get_history()/mock_history()`、`build_history_series()`、`_history_cell()`、`showHistory()/closeHistory()`；质检新增「历史正确率曲线」项（30 → 31）。此前 v2.6 总结模块视觉优化；v2.5 作答指标配色/评级卡片精简/参与率定义；v2.4 明细表删「作业」列；v2.3「评级与作业」并入、概览 4 块、明细表 UI 重做；v2.2 新增班级整体概览 tab、正确率口径改做对÷全部题、质检 30 项、修复 `--mock`；v2.1 出勤判定优先小黑板；更早含使用事件上报、署名/课次展示覆盖、赏识话术边界修复、总结题名配色对齐、强调收敛、未作答识别 + 原题展示、头图信息层级优化、逐图点评 + 点击放大、报告质检。需求文档见项目根目录《学员阶段性学习报告_Skill需求文档.md》v2.9。
+> 版本：v2.8（2026-12-23）每个 tab（班级概览 + 每位学员报告）头图右上角新增「导出图片」按钮：点击导出当前 tab 的完整 PNG（2x 高清），系统保存对话框支持**重命名 + 选择保存文件夹**（`showSaveFilePicker`），不支持时回退为输入文件名 + 下载到默认下载文件夹；默认名 `{课程名}_{课次}_{班级整体概览或学员姓名}.png`，截图自动剔除按钮，纯前端零依赖（`renderTabBlob()/_savePng()/exportTabImage()`）。质检不变、仍 31 项。v2.7 班级概览「学员明细」新增「历史正确率」列（第 7 列）：每行一条迷你折线（全部有小黑板记录的讲次，正确率=做对÷全部题；出勤未作答=空心圈「未参与」，缺记录断点），点击弹出大号曲线图（坐标/日期/点值/图例）。新增 `BackendClient.get_history()/mock_history()`、`build_history_series()`、`_history_cell()`、`showHistory()/closeHistory()`；质检新增「历史正确率曲线」项（30 → 31）。此前 v2.6 总结模块视觉优化；v2.5 作答指标配色/评级卡片精简/参与率定义；v2.4 明细表删「作业」列；v2.3「评级与作业」并入、概览 4 块、明细表 UI 重做；v2.2 新增班级整体概览 tab、正确率口径改做对÷全部题、质检 30 项、修复 `--mock`；v2.1 出勤判定优先小黑板；更早含使用事件上报、署名/课次展示覆盖、赏识话术边界修复、总结题名配色对齐、强调收敛、未作答识别 + 原题展示、头图信息层级优化、逐图点评 + 点击放大、报告质检。需求文档见项目根目录《学员阶段性学习报告_Skill需求文档.md》v3.0。
 
 ## 命令行参数速查
 `--product-name` 课程名（精确）｜`--class-seq` 课次（**注意：有的课程后台用纯数字如 `10`，传「第10次课」查不到课节；先用 `getCClassList` 确认**）｜`--co-teacher` 联席/教务（用于筛学生）｜`--teacher` 主讲署名覆盖（仅展示，不改真实数据）｜`--seq-label` 课次展示名覆盖｜`--token` x-token（缺省读缓存）｜`--out` 输出目录｜`--no-qc` 跳过质检｜`--no-report-usage` 跳过使用上报。
@@ -93,6 +93,7 @@ $PY scripts/generate_html_batch.py \
 **总结模块视觉（v2.6 / 需求 v2.8）**：`generate_html_batch.py` 新增 `_render_summary_items()`（`hl_bullets` 专用）：首行 `本次小黑板共 N 题…` → `.sm-stats` 三格数字卡（总题数/已批改/正确率，22px 加粗，正确率分档色，尚未批改时两格+`sm-sub`）；分类行 → `.sm-row.sm-correct/sm-wrong/sm-blank` 浅底圆角行 + 3px 左色条 + `.sm-head` 状态胶囊 + `.sm-items` 同色浅底题名标签（`flex-wrap`）；无数据提示走原 bullet。分类行仍为 `div.bullet.hl-bullet`、标签/题名仍为 `span.hl` 且不加粗；`quality_check.py` 行正则改为 `<div class="bullet hl-bullet[^"]*">(?:• )?(.*?)</div>` 以兼容新 class，颜色对齐检查继续生效。内容层 `summary_modules` 未改。
 
 **历史正确率曲线（v2.7 / 需求 v2.9）**：明细表新增「历史正确率」列（表头副标题如「第11–15讲」），每行 `_history_cell()` 输出 `button.hs-btn > svg.hs-spark`（96×30，`data-hs-idx`、`data-hs-series="seq:status[:acc]|…"`）：正确率按分档色圆点、本讲点略大；`miss` 为灰色空心圈（不连线）；`absent` 断点；全无有效点显示「—」。点击 `showHistory(idx)` 用内嵌 `#hist-data` JSON 画 640 宽大图（0–100% 网格、第N讲+日期、点值标签、空心圈「未参与」、图例），ESC/遮罩/× 关闭。口径：讲次 = 截至本讲且接口有小黑板分析记录的全部讲次；每讲正确率=做对÷全部题；`miss` = 无有效作答但出勤（准时/回放）或有「未参与」占位记录；`absent` = 无记录且未出勤。取数：`BackendClient.get_history(product_id, upto_seq)`（逐讲分析+考勤，仅 JSON；空讲跳过；失败降级不阻断）+ `report_content.build_history_series()`；`--mock` 提供第11–15讲样例。质检新增「历史正确率曲线」（校验迷你曲线编码=历史序列、点数=讲次数、本讲末点与本讲 record 一致），共 31 项。
+**每个 tab 导出为图片（v2.8 / 需求 v3.0）**：班级概览与每位学员报告的头图右上角各有一个 `.export-btn`「导出图片」按钮（`data-export-name` 预置文件名，半透明白胶囊，移动端收为圆形图标，打印隐藏）。点击 `exportTabImage(btn)`：克隆当前 tab → 移除 `.export-btn` → 以浅灰画布 + 原始 `<style>`（强制 `display:block`）包裹 → 序列化 SVG `foreignObject` → **`data:` URL** 载入 Image（不用 `blob:`，否则 `file://` 下被判跨源导致 canvas 污染无法 `toBlob`）→ Canvas（缩放 `min(2, 30000/W, 30000/H, sqrt(2.4e8/(W*H)))`）→ PNG Blob。保存 `_savePng()`：优先 `window.showSaveFilePicker({suggestedName})`（可改文件名 + 选文件夹；`AbortError` 静默返回），不支持则 `prompt` 文件名后 `<a download>`；toast 提示结果。`_expSafeName()` 清洗非法字符。`--mock` 与真实 48 人报告均验证可导出（1648 宽：概览约 2.1MB、学员约 2.2MB PNG）。
 
 ## 口吻与呈现
 - 老师对学生和家长汇报口吻；**禁止出现**「AI」「检索」「自动生成」「快照转录」「demo」「接口鉴权」等字眼。
@@ -104,7 +105,7 @@ $PY scripts/generate_html_batch.py \
 |------|------|
 | `scripts/backend_client.py` | x-token 鉴权 + 接口封装 + resolve 编排 + mock；resolve 返回 `class_begin`/`class_end`（头图时间）与 `question_index`（按轮次聚合的全班原题索引） |
 | `scripts/report_content.py` | API 数据 → 类型 B blocks；`format_class_time()` 家长可读时间；按「轮次照片」聚合、照片归类去重；空 analysisResult 判未作答；`_review_lines()`+`_split_semantic()` 逐图三段语义分段；**v1.7 `_praise_from_wrong()` 从错误中挖掘「做得好的点」**；总结分模块（精简、只突出「」知识点/方法与数字）；`KP_COLOR` 知识点色；亮点按真实数据推导且不足3条隐藏；动态编号；头图层级 v1.4；**v2.2 `build_class_overview(recs)` 班级概览聚合（`problem_items` 逐题归属、`has_bb` 有效作答标记），正确率/评级 = 做对÷全部题** |
-| `scripts/generate_html_batch.py` | 批量 HTML 渲染（切换器/base64 图片+3次重试/逐图左右表格/点击放大灯箱/`hl_bullets` + `_highlight_text()` 占位符法仅着色不加粗/`_emphasize_quoted()` 给「」题名套 `.kp`/未作答徽章与原题裁切 `_crop_light_region()`/中性段标题/打印样式）；**v2.2 首位「班级概览」tab + `render_class_overview_html()`（指标卡 / 明细表 / 题目榜，data-ov 标注供质检）**；生成后自动跑质检 |
+| `scripts/generate_html_batch.py` | 批量 HTML 渲染（切换器/base64 图片+3次重试/逐图左右表格/点击放大灯箱/`hl_bullets` + `_highlight_text()` 占位符法仅着色不加粗/`_emphasize_quoted()` 给「」题名套 `.kp`/未作答徽章与原题裁切 `_crop_light_region()`/中性段标题/打印样式）；**v2.2 首位「班级概览」tab + `render_class_overview_html()`（指标卡 / 明细表 / 题目榜，data-ov 标注供质检）**；**v2.8 每 tab「导出图片」按钮 + `renderTabBlob()/exportTabImage()`（PNG 导出，showSaveFilePicker 重命名选目录）**；生成后自动跑质检 |
 | `scripts/quality_check.py` | 报告质检（数据正确性 + 前后逻辑一致性 + 未作答识别/展示 + 文案简洁 + 强调收敛/不加粗 + 赏识型话术 + 题名配色对齐 + **v2.2 概览 4 项核对** + **v2.7 历史正确率曲线**），共 31 项，生成 Markdown 质检报告，FAIL/WARN 分级 |
 | `scripts/usage_reporter.py` | **使用事件上报（v2.0）**：持久化 `installation_id`（UUID v4，存 `data/installation_id.json`）；`report-report-created` 上报到 `POST /api/ai/reportSkillUsage`，`session_id` 用 UUID v4（接口强制）、`info.course_class_id` 放「课程ID-课节ID」、`info` 含 student_count/course/class/teacher；失败仅告警不阻断 |
 | `scripts/generate_report.py` | 单学员 PDF + Markdown（reportlab，本地 zip+快照数据源） |

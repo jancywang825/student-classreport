@@ -1,8 +1,8 @@
 # 学员阶段性学习报告 Skill
 
-基于 WorkBuddy 的学员报告生成 Skill：按「课程名称 + 课次 + 主讲/联席姓名」批量产出全班单次课堂报告（自包含 HTML：首位「班级整体概览」+ 学员报告按姓名切换），并支持单学员 PDF / Markdown 报告。正确率口径 = 做对题数 ÷ 全部题数（未作答计入分母）。
+基于 WorkBuddy 的学员报告生成 Skill：按「课程名称 + 课次 + 主讲/联席姓名」批量产出全班单次课堂报告（自包含 HTML：首位「班级整体概览」+ 学员报告按姓名切换），并支持单学员 PDF / Markdown 报告；每个 tab 右上角可一键导出为 PNG 图片（可重命名、选保存文件夹）。正确率口径 = 做对题数 ÷ 全部题数（未作答计入分母）。
 
-> 当前 Skill 版本：v2.7　|　需求文档版本：v2.9
+> 当前 Skill 版本：v2.8　|　需求文档版本：v3.0
 
 ## 目录结构
 
@@ -14,7 +14,7 @@
     ├── scripts/
     │   ├── backend_client.py        # 后台接口鉴权、取数、resolve 编排
     │   ├── report_content.py        # 数据 → 报告内容（小黑板三分类、赏识话术、总结）
-    │   ├── generate_html_batch.py   # 批量 HTML 渲染 + 自动质检 + 事件上报
+    │   ├── generate_html_batch.py   # 批量 HTML 渲染 + 每 tab 导出 PNG + 自动质检 + 事件上报
     │   ├── quality_check.py         # 31 项报告质检（数据正确性 + 前后逻辑一致 + 班级概览核对 + 历史正确率曲线）
     │   ├── usage_reporter.py        # report-created 使用事件上报
     │   ├── generate_report.py       # 单学员 PDF / Markdown（本地 zip + 飞书快照数据源）
