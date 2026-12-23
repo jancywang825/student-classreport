@@ -143,6 +143,55 @@ class BackendClient:
         return self._get("/api/ai/getClassBlackboardAnalysis",
                          {"classId": class_id}).get("data", {}).get("list", [])
 
+    def get_history(self, product_id: str | int, upto_seq: int | None = None) -> list:
+        """v2.9 历史讲次数据：返回截至 upto_seq、且全班有小黑板分析记录的课节（升序）。
+
+        每个课节：{seq, class_id, name, date, attendance_map, blackboard_map}
+        仅用于「历史正确率曲线」，不下载图片、不新增题库调用；调用量 = 课节数 × 2
+        （小黑板分析 JSON + 考勤）。某讲无任何小黑板记录（接口返回空）则跳过，
+        避免把「未开小黑板」画成整段空白。
+        """
+        lessons = self.get_class_list(product_id, None) or []
+        picked = []
+        for ls in lessons:
+            seq = normalize_class_seq(ls.get("classSeq"))
+            if seq is None:
+                continue
+            if upto_seq is not None and seq > upto_seq:
+                continue
+            cid = ls.get("classId") or ls.get("ID") or ls.get("classinClassID")
+            if not cid:
+                continue
+            picked.append((seq, ls, cid))
+        picked.sort(key=lambda x: x[0])
+
+        out = []
+        for seq, ls, cid in picked:
+            try:
+                bb = self.get_blackboard_analysis(cid)
+            except Exception as e:  # 历史数据失败不阻断主报告
+                print(f"[warn] 历史讲次第 {seq} 讲小黑板获取失败：{e}", file=sys.stderr)
+                continue
+            if not bb:
+                continue
+            try:
+                alist = self.get_attendance(product_id, seq)
+            except Exception as e:
+                print(f"[warn] 历史讲次第 {seq} 讲考勤获取失败：{e}", file=sys.stderr)
+                alist = []
+            attend = {a.get("studentName"): a for a in alist if isinstance(a, dict)}
+            bbm: dict = {}
+            for b in bb:
+                if isinstance(b, dict):
+                    bbm.setdefault(b.get("studentName"), []).append(b)
+            date = str(ls.get("classDate") or ls.get("startTime") or "")[:10]
+            out.append({
+                "seq": seq, "class_id": cid,
+                "name": ls.get("className") or "", "date": date,
+                "attendance_map": attend, "blackboard_map": bbm,
+            })
+        return out
+
     # ----------------------------- 编排：解析出批量所需数据 -----------------------------
     @staticmethod
     def _match_class(class_list: list, class_seq: str | int):
@@ -413,60 +462,130 @@ class BackendClient:
             "周泽栋": {"isAttend": False, "isPlayback": True},
             "李思源": {"isAttend": True, "isPlayback": False},
         }
-        # 小黑板分析：analysisResult 为 JSON（与真实接口同形状，字段可容错）
-        def bb(name, grade, stars, correct, total, homework, summary,
-               praise, improve, img):
+        # 小黑板分析：与真实接口同形状（一轮 = 一张照片；analysisResult = 逐题列表）
+        def q_item(problem, knowledge, bucket, note="", errors=None, stuck=""):
+            if bucket == "correct":
+                status, correct = "完整作答", "正确"
+            elif bucket == "wrong":
+                status, correct = "部分作答", "有错"
+            else:
+                status, correct = "空白未提交", "待判"
+            return {
+                "problem": problem, "topic": knowledge,
+                "topic_knowledge": knowledge, "status": status,
+                "correct": correct, "errors": errors or [],
+                "note": note, "stuck_at": stuck, "board_matches": "未引用板书",
+            }
+
+        def bb_round(name, round_no, img, items):
             return {
                 "studentName": name, "classId": "C200", "className": product_full,
                 "coTeacherName": co, "classTeacherName": "XX老师",
-                "imageUrl": img,
-                "analysisResult": json.dumps({
-                    "grade": grade, "stars": stars, "homework": homework,
-                    "correct": correct, "total": total,
-                    "summary": summary, "praise": praise, "improve": improve,
-                }, ensure_ascii=False),
+                "roundNo": round_no, "imageUrl": img, "analysisResult": items,
             }
 
         xhb_dir = _find_workspace(__file__) / "reports" / "assets"
         img_jhy = str(xhb_dir / "江涵钰_小黑板.png") if (xhb_dir / "江涵钰_小黑板.png").exists() else ""
         blackboard_map = {
-            "江涵钰": bb("江涵钰", "A", 8, 1, 1, "已提交",
-                        f"本次小黑板（{seq}）已按时完成，作答正确、书写工整、物理量图绘制规范，能按要求写出解题过程，说明课堂方法吸收到位。",
-                        ["小黑板按时完成且作答正确，解题步骤完整、书写工整，物理量图绘制规范，能独立完成计算并给出结论。",
-                         "小黑板对应课次课堂评级保持 A，且表现评价「优秀」，说明对当堂内容掌握扎实。"],
-                        ["结合课堂反馈，下一步重点巩固概念表述的准确性，做到「会做也能说清楚」。",
-                         "针对综合题适当提高解题速度与稳定性。"],
-                        img_jhy),
-            "孙越": bb("孙越", "B-A", 6, 1, 1, "已提交",
-                       f"本次小黑板（{seq}）已按时完成，整体思路正确，个别概念表述可以更精准。",
-                       ["小黑板按时完成，书写工整，核心步骤完整，能画出物理量全图。"],
-                       ["学情反馈：个别概念念错，建议每完成一道题用一句话复述所用到的物理概念。",
-                        "课堂评级还有提升空间，重点提升答题正确率与主动展示解题思路的频次。"],
-                       ""),
-            "周泽栋": bb("周泽栋", "B", 4, 0, 1, "未提交",
-                       f"本次小黑板（{seq}）缺席课堂（看回放），未提交当堂小黑板作答。",
-                       ["课程已购买，建议尽快补齐当堂学习。",
-                        "回放完成后可补交小黑板，老师会单独点评。"],
-                       ["需补交本次小黑板作答；概念表述与综合题速度均需加强。"],
-                       ""),
-            "李思源": bb("李思源", "A", 7, 1, 1, "已提交",
-                       f"本次小黑板（{seq}）已按时完成，作答正确、作图规范，课堂参与积极。",
-                       ["小黑板按时完成且作答正确，物理量图绘制规范，解题过程清晰。",
-                        "课堂评级保持 A，多次获得老师「优秀」评价。"],
-                       ["继续保持当前节奏，逐步提高综合题解题速度。"],
-                       ""),
+            "江涵钰": [bb_round("江涵钰", 1, img_jhy, [
+                q_item("凸透镜成像规律应用", "凸透镜成像规律、凹透镜发散作用", "correct",
+                       "准确选出正确选项，对成像规律应用判断正确"),
+                q_item("凸透镜焦距计算", "凸透镜成像公式", "correct",
+                       "公式代入正确，焦距计算结果准确"),
+            ])],
+            "孙越": [bb_round("孙越", 1, "", [
+                q_item("透镜的光路作图", "凸透镜光路作图", "correct",
+                       "光路图绘制规范，入射光线与折射光线位置正确"),
+                q_item("凸透镜成像像距计算", "凸透镜成像公式", "wrong",
+                       "已写出光路图，作图规范，但像距计算有误",
+                       errors=["像距计算有误"], stuck="像距公式代入"),
+            ])],
+            "周泽栋": [bb_round("周泽栋", 1, "", [])],   # 未参与作答（空 analysisResult）
+            # 李思源：本讲无小黑板记录 → 不设 entry
         }
         return {
             "students": students,
             "lesson": {
                 "class_id": "C200", "class_seq": seq, "class_name": product_full,
-                "class_date": str(seq), "class_begin": "", "class_end": "",
+                "class_date": "2026-10-17",
+                "class_begin": "2026-10-17T08:00:00+08:00",
+                "class_end": "2026-10-17T10:00:00+08:00",
                 "product_id": "P100", "product_name": product_full,
             },
             "attendance_map": attendance_map,
             "blackboard_map": blackboard_map,
             "question_index": {},
         }
+
+
+    @staticmethod
+    def mock_history() -> list:
+        """v2.9 演示用历史讲次（与真实接口同形状）：第 11–15 讲。
+
+        覆盖：连续上升 / 波动 / 出勤但未参与（空心圈）/ 缺勤断点 / 无记录等场景；
+        第 15 讲复用 mock_resolve 的当前讲数据，保证曲线末点与明细表当前正确率一致。
+        """
+        names = ["江涵钰", "孙越", "周泽栋", "李思源"]
+
+        def item(kind, idx):
+            if kind == "ok":
+                return {"problem": f"样例题{idx}", "topic": "综合", "topic_knowledge": "综合",
+                        "status": "完整作答", "correct": "正确", "errors": [],
+                        "note": "", "stuck_at": "", "board_matches": "未引用板书"}
+            if kind == "bad":
+                return {"problem": f"样例题{idx}", "topic": "综合", "topic_knowledge": "综合",
+                        "status": "部分作答", "correct": "有错", "errors": ["计算有误"],
+                        "note": "", "stuck_at": "", "board_matches": "未引用板书"}
+            return {"problem": f"样例题{idx}", "topic": "综合", "topic_knowledge": "综合",
+                    "status": "空白未提交", "correct": "待判", "errors": [],
+                    "note": "", "stuck_at": "", "board_matches": "未引用板书"}
+
+        def mk_bb(name, c, w, b):
+            """c 对 / w 错 / b 未作答；全 0 用空列表（未参与占位）。"""
+            items = ([item("ok", i) for i in range(c)] +
+                     [item("bad", i) for i in range(w)] +
+                     [item("blank", i) for i in range(b)])
+            if not items:
+                return [{"studentName": name, "roundNo": 1, "imageUrl": "", "analysisResult": []}]
+            return [{"studentName": name, "roundNo": 1, "imageUrl": "", "analysisResult": items}]
+
+        def att(present=True, playback=False):
+            return {"isAttend": present, "isPlayback": playback}
+
+        # 第 11–14 讲：(对, 错, 未作答)；None = 无任何记录（靠考勤判定未参与 / 未出勤）
+        plans = {
+            11: {"date": "2026-09-05", "name": "光的反射与平面镜成像",
+                 "att": {"江涵钰": att(), "孙越": att(), "周泽栋": att(False), "李思源": att()},
+                 "bb": {"江涵钰": (3, 0, 0), "孙越": (2, 1, 0), "周泽栋": None, "李思源": None}},
+            12: {"date": "2026-09-12", "name": "光的折射",
+                 "att": {"江涵钰": att(), "孙越": att(), "周泽栋": att(True), "李思源": att(False)},
+                 "bb": {"江涵钰": (2, 1, 0), "孙越": (1, 1, 0), "周泽栋": (1, 2, 0), "李思源": None}},
+            13: {"date": "2026-09-19", "name": "透镜的认识",
+                 "att": {"江涵钰": att(), "孙越": att(), "周泽栋": att(True), "李思源": att()},
+                 "bb": {"江涵钰": (4, 1, 0), "孙越": None, "周泽栋": (1, 1, 0), "李思源": (1, 1, 0)}},
+            14: {"date": "2026-09-26", "name": "凸透镜成像规律1",
+                 "att": {"江涵钰": att(), "孙越": att(), "周泽栋": att(True, True), "李思源": att()},
+                 "bb": {"江涵钰": (2, 0, 0), "孙越": (4, 1, 0), "周泽栋": None, "李思源": None}},
+        }
+        out = []
+        for seq in sorted(plans):
+            pl = plans[seq]
+            bbm = {}
+            for nm in names:
+                spec = (pl["bb"] or {}).get(nm)
+                if spec is not None:
+                    bbm[nm] = mk_bb(nm, *spec)
+            out.append({"seq": seq, "class_id": f"C{200 + seq}", "name": pl["name"],
+                        "date": pl["date"], "attendance_map": pl["att"],
+                        "blackboard_map": bbm})
+        # 第 15 讲：直接复用当前 mock 讲
+        cur = BackendClient.mock_resolve(None, None, None)
+        out.append({"seq": 15, "class_id": cur["lesson"]["class_id"],
+                    "name": cur["lesson"].get("class_name") or "当前讲",
+                    "date": cur["lesson"].get("class_date") or "",
+                    "attendance_map": cur["attendance_map"],
+                    "blackboard_map": cur["blackboard_map"]})
+        return out
 
 
 if __name__ == "__main__":

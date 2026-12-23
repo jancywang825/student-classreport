@@ -1,8 +1,8 @@
 # 学员阶段性学习报告 Skill
 
-基于 WorkBuddy 的学员报告生成 Skill：按「课程名称 + 课次 + 主讲/联席姓名」批量产出全班单次课堂报告（自包含 HTML，按学生姓名切换），并支持单学员 PDF / Markdown 报告。
+基于 WorkBuddy 的学员报告生成 Skill：按「课程名称 + 课次 + 主讲/联席姓名」批量产出全班单次课堂报告（自包含 HTML：首位「班级整体概览」+ 学员报告按姓名切换），并支持单学员 PDF / Markdown 报告。正确率口径 = 做对题数 ÷ 全部题数（未作答计入分母）。
 
-> 当前 Skill 版本：v2.1　|　需求文档版本：v2.3
+> 当前 Skill 版本：v2.7　|　需求文档版本：v2.9
 
 ## 目录结构
 
@@ -15,7 +15,7 @@
     │   ├── backend_client.py        # 后台接口鉴权、取数、resolve 编排
     │   ├── report_content.py        # 数据 → 报告内容（小黑板三分类、赏识话术、总结）
     │   ├── generate_html_batch.py   # 批量 HTML 渲染 + 自动质检 + 事件上报
-    │   ├── quality_check.py         # 26 项报告质检（数据正确性 + 前后逻辑一致）
+    │   ├── quality_check.py         # 31 项报告质检（数据正确性 + 前后逻辑一致 + 班级概览核对 + 历史正确率曲线）
     │   ├── usage_reporter.py        # report-created 使用事件上报
     │   ├── generate_report.py       # 单学员 PDF / Markdown（本地 zip + 飞书快照数据源）
     │   ├── parse_xiaoheiban.py      # 小黑板 zip 解析
@@ -54,8 +54,8 @@ python generate_html_batch.py \
 - `--no-qc` 跳过质检；`--no-report-usage` 跳过使用事件上报。
 
 生成后自动输出：
-- `批量课堂报告_{课程}_{课次}.html` — 自包含 HTML（图片 base64 内嵌，离线可看，支持按姓名切换、点击放大）
-- `报告质检_{课程}_{课次}.md` — 26 项质检结果（FAIL/WARN 分级）
+- `批量课堂报告_{课程}_{课次}.html` — 自包含 HTML（图片 base64 内嵌，离线可看；首位「班级整体概览」tab 含 4 块：出勤情况 / 小黑板作答情况（作答指标 + 评级分布）/ 全班作答明细（含历史正确率迷你折线，点击看大图）/ 题目级共性，学员报告按姓名切换、点击放大）
+- `报告质检_{课程}_{课次}.md` — 31 项质检结果（FAIL/WARN 分级）
 
 ## 安全与隐私
 

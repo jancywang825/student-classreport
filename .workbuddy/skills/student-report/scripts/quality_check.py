@@ -13,6 +13,7 @@ import hashlib
 import re
 import sys
 from datetime import datetime
+from html import unescape
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -90,21 +91,22 @@ def _check_student(name, rec, blocks, att, bb_raw, ck, html_seg):
                 f"分区题数 {n_cat} ≠ 总题数 {q['n_total']}")
 
     acc = _metric(rec, "小黑板正确率")
-    if q["total"]:
-        exp = f"{round(q['n_correct'] * 100 / q['total'])}%"
+    # v2.4：正确率口径 = 做对题 ÷ 全部题数（未作答计入分母）
+    if q["n_total"]:
+        exp = f"{round(q['n_correct'] * 100 / q['n_total'])}%"
         if acc != exp:
             ck.fail(DIM_DATA, "正确率计算", name, f"指标卡 {acc} ≠ 应为 {exp}")
     elif acc != "—":
-        ck.fail(DIM_DATA, "正确率计算", name, f"无批改题却显示 {acc}")
+        ck.fail(DIM_DATA, "正确率计算", name, f"无题目数据却显示 {acc}")
 
-    if q["total"]:
-        pct = q["n_correct"] / q["total"]
+    if q["n_total"]:
+        pct = q["n_correct"] / q["n_total"]
         exp_g = "A" if pct >= .9 else ("B-A" if pct >= .7 else "B")
         if q["grade"] != exp_g:
             ck.fail(DIM_DATA, "评级分档", name,
                     f"评级 {q['grade']} ≠ 正确率对应 {exp_g}")
     elif q["grade"] is not None:
-        ck.fail(DIM_DATA, "评级分档", name, "无批改题却有评级")
+        ck.fail(DIM_DATA, "评级分档", name, "无题目数据却有评级")
 
     # v2.2：出勤判定与小黑板优先逻辑保持一致（联席权限受限修复）
     is_attend, is_playback = resolve_attendance(att, bb_raw)
@@ -396,7 +398,7 @@ def _check_html(html, n_students, recs, ck):
         ck.fail(DIM_LOGIC, "强调不加粗", "全局", "「」知识点未着色强调")
 
     # v1.8 HTML 渲染层：每个分类行的「」题名颜色须与该行标签一致
-    for row in re.findall(r'<div class="bullet hl-bullet">• (.*?)</div>', html, re.S):
+    for row in re.findall(r'<div class="bullet hl-bullet[^"]*">(?:• )?(.*?)</div>', html, re.S):
         lm = re.search(
             r'<span class="hl" style="color:(#[0-9A-Fa-f]{6})">'
             r'(正确|有错需订正|未作答)</span>', row)
@@ -408,6 +410,205 @@ def _check_html(html, n_students, recs, ck):
                 ck.fail(DIM_LOGIC, "题名配色对齐", "全局",
                         f"HTML「{label}」行题名色 {qc} ≠ 标签色 {label_color}")
                 break
+
+
+def _ov_val(html, key):
+    """读概览区 data-ov 标注的数字文本（metric-val / span 均可）。"""
+    m = re.search(r'data-ov="' + re.escape(key) + r'"[^>]*>([^<]*)<', html)
+    return m.group(1).strip() if m else None
+
+
+def _check_overview(html, recs, ck):
+    """v2.4 班级整体概览核对：所有数字必须等于各学员 record 的汇总。"""
+    ck.define(DIM_DATA, "概览出勤汇总", "概览出勤人数 = 各学员出勤汇总，合计 = 学员数", 1)
+    ck.define(DIM_DATA, "概览作答汇总", "概览题数 / 正确率 = 各学员小黑板汇总（做对÷全部题）", 1)
+    ck.define(DIM_DATA, "概览明细表", "明细行数 = 学员数，姓名 / 出勤 / 正确率一致", 1)
+    ck.define(DIM_DATA, "概览题目榜", "题目共性榜来自真实作答，人数 ≤ 学员数且降序", 1)
+
+    rec_list = list(recs.values())
+    n = len(rec_list)
+
+    # ---- 出勤 ----
+    exp_present = sum(1 for r in rec_list if r.get("is_attend"))
+    exp_playback = sum(1 for r in rec_list
+                       if (not r.get("is_attend")) and r.get("is_playback"))
+    exp_absent = n - exp_present - exp_playback
+    exp_map = {
+        "present": str(exp_present), "playback": str(exp_playback),
+        "absent": str(exp_absent),
+        "attend-rate": (f"{round(exp_present * 100 / n)}%" if n else "0%"),
+    }
+    for k, exp in exp_map.items():
+        got = _ov_val(html, k)
+        if got != exp:
+            ck.fail(DIM_DATA, "概览出勤汇总", "全局",
+                    f"概览 {k} = {got!r} ≠ 应为 {exp!r}")
+    if _ov_val(html, "n-students") != str(n):
+        ck.fail(DIM_DATA, "概览出勤汇总", "全局",
+                f"应到人数 {_ov_val(html, 'n-students')!r} ≠ 学员数 {n}")
+
+    # ---- 小黑板作答 ----
+    exp_bb = {
+        "bb-participants": str(sum(1 for r in rec_list if r.get("has_bb"))),
+        "bb-total": str(sum((r.get("qc") or {}).get("n_total") or 0 for r in rec_list)),
+        "bb-correct": str(sum((r.get("qc") or {}).get("n_correct") or 0 for r in rec_list)),
+        "bb-wrong": str(sum((r.get("qc") or {}).get("n_wrong") or 0 for r in rec_list)),
+        "bb-blank": str(sum((r.get("qc") or {}).get("n_blank") or 0 for r in rec_list)),
+    }
+    exp_bb["bb-rate"] = (f"{round(int(exp_bb['bb-participants']) * 100 / n)}%"
+                         if n else "0%")
+    tot = int(exp_bb["bb-total"])
+    exp_bb["bb-accuracy"] = (f"{round(int(exp_bb['bb-correct']) * 100 / tot)}%"
+                             if tot else "—")
+    for k, exp in exp_bb.items():
+        got = _ov_val(html, k)
+        if got != exp:
+            ck.fail(DIM_DATA, "概览作答汇总", "全局",
+                    f"概览 {k} = {got!r} ≠ 应为 {exp!r}")
+
+    # ---- 明细表 ----
+    rows = re.findall(
+        r'<tr data-ov-row="(\d+)" data-ov-name="([^"]*)" '
+        r'data-ov-attend="([^"]*)" data-ov-acc="([^"]*)"', html)
+    if len(rows) != n:
+        ck.fail(DIM_DATA, "概览明细表", "全局",
+                f"明细行 {len(rows)} ≠ 学员数 {n}")
+    else:
+        by_name = {r.get("name"): r for r in rec_list}
+        for idx, (_i, nm, att, acc) in enumerate(rows, 1):
+            nm = unescape(nm)
+            r = by_name.get(nm)
+            if r is None:
+                ck.fail(DIM_DATA, "概览明细表", "全局",
+                        f"第 {idx} 行姓名「{nm}」不在学员名单")
+                continue
+            exp_att = ("准时到课" if r.get("is_attend")
+                       else ("看回放" if r.get("is_playback") else "未出勤"))
+            if unescape(att) != exp_att:
+                ck.fail(DIM_DATA, "概览明细表", nm,
+                        f"出勤 {unescape(att)} ≠ {exp_att}")
+            q = r.get("qc") or {}
+            exp_acc = (f"{round((q.get('n_correct') or 0) * 100 / q.get('n_total'))}%"
+                       if q.get("n_total") else "—")
+            if unescape(acc) != exp_acc:
+                ck.fail(DIM_DATA, "概览明细表", nm,
+                        f"正确率 {unescape(acc)} ≠ {exp_acc}")
+
+    # ---- 题目共性榜 ----
+    exp_top = {}
+    for bucket in ("wrong", "blank"):
+        cnt = {}
+        for r in rec_list:
+            seen = set()
+            for it in (r.get("problem_items") or []):
+                if it.get("bucket") != bucket:
+                    continue
+                prob = (it.get("problem") or "").strip()
+                if not prob or prob == "本轮原题" or prob in seen:
+                    continue
+                seen.add(prob)
+                cnt[prob] = cnt.get(prob, 0) + 1
+        exp_top[bucket] = cnt
+    for bucket in ("wrong", "blank"):
+        items = re.findall(
+            r'data-ov-top="' + bucket + r'" data-ov-problem="([^"]*)" '
+            r'data-ov-count="(\d+)"', html)
+        prev = None
+        for prob_html, cnt_s in items:
+            prob = unescape(prob_html)
+            c = int(cnt_s)
+            if prob not in exp_top[bucket]:
+                ck.fail(DIM_DATA, "概览题目榜", "全局",
+                        f"题名「{prob}」无真实作答记录")
+                continue
+            if c != exp_top[bucket][prob]:
+                ck.fail(DIM_DATA, "概览题目榜", "全局",
+                        f"「{prob}」人数 {c} ≠ 实际 {exp_top[bucket][prob]}")
+            if c > n:
+                ck.fail(DIM_DATA, "概览题目榜", "全局",
+                        f"「{prob}」人数 {c} 超过学员数 {n}")
+            if prev is not None and c > prev:
+                ck.fail(DIM_DATA, "概览题目榜", "全局",
+                        f"「{prob}」未按人数降序")
+            prev = c
+
+
+def _check_history(html, recs, hist, ck):
+    """v2.9 历史正确率曲线核对：迷你折线编码 = 历史序列；本讲末端点与个人 record 一致。"""
+    ck.define(DIM_DATA, "历史正确率曲线",
+              "概览迷你曲线 = 历史各讲正确率（做对÷全部题）；末点与本讲明细一致", 1)
+    hist = hist or {}
+    sessions = hist.get("sessions") or []
+    by = hist.get("by_student") or {}
+    rec_list = list(recs.values())
+
+    # ① HTML 中每条迷你曲线的编码串必须等于历史序列
+    found = re.findall(
+        r'<svg class="hs-spark" data-hs-idx="(\d+)" data-hs-series="([^"]*)"', html)
+    exp_render = []
+    for i, r in enumerate(rec_list):
+        pts = by.get(r.get("name")) or []
+        if not pts or all(p.get("status") == "absent" for p in pts):
+            continue
+        series = "|".join(
+            f'{p["seq"]}:{p["status"]}' + (f':{p["acc"]}' if p["status"] == "ok" else "")
+            for p in pts)
+        exp_render.append((str(i), series))
+    if len(found) != len(exp_render):
+        ck.fail(DIM_DATA, "历史正确率曲线", "全局",
+                f"迷你曲线 {len(found)} 条 ≠ 应有 {len(exp_render)} 条")
+    else:
+        for (idx_s, series_html), (idx_e, series_e) in zip(found, exp_render):
+            if idx_s != idx_e or unescape(series_html) != series_e:
+                ck.fail(DIM_DATA, "历史正确率曲线", "全局",
+                        f"学员#{idx_e} 曲线编码 {unescape(series_html)!r} ≠ 应为 {series_e!r}")
+                break
+
+    # ② 历史数据完整性（若提供了 history）：每个学员点数 = 讲次数
+    if sessions and by:
+        for r in rec_list:
+            nm = r.get("name")
+            pts = by.get(nm)
+            if pts is None or len(pts) != len(sessions):
+                ck.fail(DIM_DATA, "历史正确率曲线", nm or "全局",
+                        f"历史点数 {0 if pts is None else len(pts)} ≠ 讲次数 {len(sessions)}")
+
+    # ③ 本讲（最后一个讲次）末端点必须与本讲个人 record 一致
+    if sessions and by:
+        cur_seq = sessions[-1].get("seq")
+        prev_seq = sessions[-2].get("seq") if len(sessions) >= 2 else None
+        for r in rec_list:
+            nm = r.get("name")
+            pts = by.get(nm) or []
+            pt = next((x for x in pts if x.get("seq") == cur_seq), None)
+            if pt is None:
+                ck.fail(DIM_DATA, "历史正确率曲线", nm,
+                        "历史序列缺少本讲点位")
+                continue
+            q = r.get("qc") or {}
+            if r.get("has_bb"):
+                if pt.get("status") != "ok":
+                    ck.fail(DIM_DATA, "历史正确率曲线", nm,
+                            f"本讲有有效小黑板作答，曲线状态却为 {pt.get('status')}")
+                    continue
+                tot = q.get("n_total") or 0
+                exp_acc = round((q.get("n_correct") or 0) * 100 / tot) if tot else None
+                if exp_acc is not None and pt.get("acc") != exp_acc:
+                    ck.fail(DIM_DATA, "历史正确率曲线", nm,
+                            f"曲线末点正确率 {pt.get('acc')}% ≠ 本讲 {exp_acc}%")
+            elif pt.get("status") == "ok":
+                ck.fail(DIM_DATA, "历史正确率曲线", nm,
+                        "本讲无有效作答，曲线却画了正确率点")
+        # 非本讲点位不允许凭空造数（仅检查范围与取值合法性）
+        for nm, pts in by.items():
+            for x in pts or []:
+                if x.get("seq") in (cur_seq, prev_seq):
+                    continue
+                if x.get("status") == "ok":
+                    a = x.get("acc")
+                    if not isinstance(a, int) or not (0 <= a <= 100):
+                        ck.fail(DIM_DATA, "历史正确率曲线", nm or "全局",
+                                f"第{x.get('seq')}讲正确率越界：{a!r}")
 
 
 def check_report(data, html, product_name, class_seq):
@@ -423,8 +624,8 @@ def check_report(data, html, product_name, class_seq):
     # 定义检查项（学员级）
     student_checks = [
         (DIM_DATA, "题数守恒", "三类分区题数之和 = 总题数"),
-        (DIM_DATA, "正确率计算", "指标卡正确率 = 做对题/已批改题"),
-        (DIM_DATA, "评级分档", "评级与正确率分档规则一致"),
+        (DIM_DATA, "正确率计算", "指标卡正确率 = 做对题/全部题（未作答计入分母）"),
+        (DIM_DATA, "评级分档", "评级按正确率（做对题/全部题）分档一致"),
         (DIM_DATA, "出勤状态", "出勤指标 = 考勤接口原始值"),
         (DIM_DATA, "小黑板照片", "展示照片 = 接口唯一照片，无重复无遗漏"),
         (DIM_DATA, "点评归属", "每张照片均有图注与点评"),
@@ -458,6 +659,8 @@ def check_report(data, html, product_name, class_seq):
                        bm.get(name), ck, seg)
 
     _check_html(html, n, recs, ck)
+    _check_overview(html, recs, ck)
+    _check_history(html, recs, data.get("history") or {}, ck)
 
     verdict = "失败" if ck.n_fail else ("警告" if ck.n_warn else "通过")
     return {

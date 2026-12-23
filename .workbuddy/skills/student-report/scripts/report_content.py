@@ -349,6 +349,7 @@ def parse_analysis(bb, question_index: dict | None = None) -> dict:
     cats = {k: {"texts": [], "imgs": [], "units": []}
             for k in ("correct", "wrong", "blank")}
     n_total = n_correct = n_wrong = n_blank = 0
+    problem_items = []          # v2.4：逐题明细（题名/知识点/归类），供班级题目共性榜聚合
     seen_imgs = set()
     for rnd, img, items, no_participation in rounds:
         buckets = [_bucket(p) for p in items]
@@ -369,6 +370,8 @@ def parse_analysis(bb, question_index: dict | None = None) -> dict:
             kn = (p.get("topic_knowledge") or p.get("topic") or "").strip()
             if kn and kn not in knows:
                 knows.append(kn)
+            # v2.4：记录逐题归属，供班级概览的题目级共性榜聚合
+            problem_items.append({"problem": prob, "knowledge": kn, "bucket": b})
             g, bad, s = _review_lines(p, b)
             unit_good += g
             unit_bad += bad
@@ -405,9 +408,9 @@ def parse_analysis(bb, question_index: dict | None = None) -> dict:
                 "question_imgs": question_imgs,
             })
 
-    judged = n_correct + n_wrong            # 已批改题数（正确率分母）
+    judged = n_correct + n_wrong            # 已批改题数（v2.4 起不再作正确率/评级分母）
     return {
-        "grade": _derive_grade(n_correct, judged),
+        "grade": _derive_grade(n_correct, n_total),
         "stars": None,
         "homework": None,
         "correct": n_correct,
@@ -415,16 +418,17 @@ def parse_analysis(bb, question_index: dict | None = None) -> dict:
         "n_total": n_total,
         "n_blank": n_blank,
         "n_pending": 0,
+        "problem_items": problem_items,
         "cats": cats,   # {correct/wrong/blank: {texts, imgs, units[{img,cap,good,bad,stuck}]}}
         "image_url": image_url,
     }
 
 
-def _derive_grade(correct: int, judged: int) -> str | None:
-    """按已批改题的正确率推导本讲评级（接口未直接给）。"""
-    if not judged:
+def _derive_grade(correct: int, total_all: int) -> str | None:
+    """按「做对题 / 全部题」（未作答计入分母）推导本讲评级（接口未直接给）。"""
+    if not total_all:
         return None
-    pct = correct / judged
+    pct = correct / total_all
     if pct >= 0.9:
         return "A"
     if pct >= 0.7:
@@ -432,11 +436,11 @@ def _derive_grade(correct: int, judged: int) -> str | None:
     return "B"
 
 
-def accuracy_value(correct, total) -> str:
-    """小黑板正确率（已批改题的做对比例）。无批改数据返回 —。"""
-    if correct is None or total is None or not total:
+def accuracy_value(correct, total_all) -> str:
+    """小黑板正确率 = 做对题 ÷ 全部题数（未作答计入分母）。无题目数据返回 —。"""
+    if correct is None or total_all is None or not total_all:
         return "—"
-    return f"{round(correct * 100 / total)}%"
+    return f"{round(correct * 100 / total_all)}%"
 
 
 def has_effective_blackboard(bb) -> bool:
@@ -505,6 +509,7 @@ def build_student_record(student: dict, lesson: dict, attend: dict | None,
 
     # v2.2：小黑板有效作答优先，否则回退后端考勤（联席权限受限修复）
     is_attend, is_playback = resolve_attendance(attend, bb)
+    has_bb = has_effective_blackboard(bb)      # v2.4：班级概览「有效作答人数」口径
     grade = an.get("grade")
     stars = an.get("stars") or 0
     homework = an.get("homework")
@@ -524,7 +529,7 @@ def build_student_record(student: dict, lesson: dict, attend: dict | None,
     if stars:
         metrics.append(("+" + str(stars), "课堂星星", "#DD9A33"))
     metrics += [
-        (accuracy_value(correct, total), "小黑板正确率", "#0AA860"),
+        (accuracy_value(correct, n_total), "小黑板正确率", "#0AA860"),
         ("已提交" if homework == "已提交" else ("未提交" if homework else "—"), "课后作业", "#4A7FB5"),
         ("准时到课" if is_attend else ("看回放" if is_playback else "未出勤"), "出勤", "#4A7FB5"),
     ]
@@ -553,6 +558,8 @@ def build_student_record(student: dict, lesson: dict, attend: dict | None,
         "info_date": info_date,
         "is_attend": is_attend,
         "is_playback": is_playback,
+        "has_bb": has_bb,          # v2.4：是否有有效小黑板作答
+        "problem_items": an.get("problem_items") or [],   # v2.4：逐题归属（题目共性榜）
         "metrics": metrics,
         "summary_modules": summary_modules,
         "cats": cats,          # {correct/wrong/blank: {texts, imgs, units}}
@@ -563,6 +570,7 @@ def build_student_record(student: dict, lesson: dict, attend: dict | None,
             "n_total": n_total, "n_blank": n_blank, "n_correct": correct,
             "n_wrong": total - correct if total else 0, "total": total,
             "grade": grade, "stars": stars, "homework": homework,
+            "has_bb": has_bb,
         },
     }
     return record
@@ -617,15 +625,17 @@ def _summary_modules(cats: dict, correct, total, n_total) -> list:
         mods.append({"text": text, "hl": list(marks)})
 
     if n_total:
-        pct = round(correct * 100 / total) if total else None
+        # v2.4：正确率口径 = 做对题 ÷ 全部题数（未作答计入分母）
+        pct = round(correct * 100 / n_total)
         if total:
             add(f"本次小黑板共 {n_total} 题（已批改 {total} 题、正确率 {pct}%）。",
                 (f"{n_total} 题", TONE["neutral"]),
                 (f"已批改 {total} 题", TONE["neutral"]),
                 (f"正确率 {pct}%", _pct_color(pct)))
         else:
-            add(f"本次小黑板共 {n_total} 题（暂未批改）。",
-                (f"{n_total} 题", TONE["neutral"]))
+            add(f"本次小黑板共 {n_total} 题（尚未批改、正确率 {pct}%）。",
+                (f"{n_total} 题", TONE["neutral"]),
+                (f"正确率 {pct}%", _pct_color(pct)))
     blocks = [
         ("correct", "正确"),
         ("wrong", "有错需订正"),
@@ -705,3 +715,176 @@ def build_blocks(rec: dict) -> list:
     blocks.append({"type": "footnote",
                    "text": "本报告依据课堂记录与小黑板作答整理，供家长了解孩子学习情况；发送前请老师确认。"})
     return blocks
+
+
+# ----------------------------- v2.4 班级整体概览 -----------------------------
+def _attend_label(rec: dict) -> str:
+    """学员出勤展示标签（与学员报告指标卡同口径）。"""
+    if rec.get("is_attend"):
+        return "准时到课"
+    return "看回放" if rec.get("is_playback") else "未出勤"
+
+
+def _grade_short(grade) -> str:
+    """概览用短评级标签：A / B-A / B；无评级 → —。"""
+    return grade if grade in ("A", "B-A", "B") else "—"
+
+
+def build_history_series(raw_sessions: list, student_names: list) -> dict:
+    """v2.9 历史讲次正确率序列：把逐讲原始记录聚合成「每生一条曲线」。
+
+    输入 raw_sessions（backend_client.get_history 返回，已只保留有小黑板记录的讲次）：
+      [{seq, name, date, attendance_map:{name: 考勤}, blackboard_map:{name:[记录]}}]
+    输出：
+      {"sessions": [{seq, name, date}],   # 升序
+       "by_student": {name: [{seq, status, acc, correct, total}]}}
+
+    status 口径（用户确认）：
+      · ok    = 有有效小黑板作答 → acc = 做对 ÷ 全部题（与个人报告同口径，取整百分比）；
+      · miss  = 出勤（准时/看回放）或有未参与占位记录，但没有有效作答 → 曲线断开并标识「未参与」；
+      · absent= 既无作答、也无出勤/占位记录 → 断点留空，不画点。
+    """
+    sessions: list = []
+    by_student = {nm: [] for nm in student_names}
+    for s in raw_sessions or []:
+        if not isinstance(s, dict):
+            continue
+        seq = s.get("seq")
+        sessions.append({"seq": seq, "name": s.get("name") or "",
+                         "date": str(s.get("date") or "")[:10]})
+        att_map = s.get("attendance_map") or {}
+        bb_map = s.get("blackboard_map") or {}
+        for nm in student_names:
+            recbb = bb_map.get(nm)
+            pt = {"seq": seq, "status": "absent", "acc": None,
+                  "correct": 0, "total": 0}
+            if has_effective_blackboard(recbb):
+                an = parse_analysis(recbb)
+                tot = int(an.get("n_total") or 0)
+                cor = int(an.get("correct") or 0)
+                if tot:
+                    pt.update(status="ok", acc=round(cor * 100 / tot),
+                              correct=cor, total=tot)
+            else:
+                a = att_map.get(nm) or {}
+                attended = bool(a.get("isAttend") or a.get("isPlayback"))
+                has_placeholder = bool(recbb)      # 空 analysisResult 的「未参与」占位记录
+                if attended or has_placeholder:
+                    pt.update(status="miss")
+            by_student[nm].append(pt)
+    return {"sessions": sessions, "by_student": by_student}
+
+
+def build_class_overview(recs: list, history: dict | None = None) -> dict:
+    """v2.4 班级整体概览：汇总全部学员的出勤 / 小黑板作答 / 评级作业 / 明细 / 题目共性。
+
+    v2.9：可传入 build_history_series() 的结果，随概览下发供明细表画历史正确率曲线。
+
+    数据全部来自已生成的学员 record（build_student_record），不新增接口调用，
+    保证与单个学员报告同口径（出勤走 resolve_attendance，正确率 = 做对 ÷ 全部题）。
+    返回：
+      {
+        "n_students": int,
+        "attend": {present, playback, absent, rate},
+        "blackboard": {participants, rate, n_total, n_correct, n_wrong, n_blank, accuracy},
+        "grade_hw": {A, B-A, B, none, hw_submitted, hw_rate, stars_total},
+        "roster": [{name, attend, bb, n_total, n_correct, n_wrong, n_blank, accuracy, grade, homework}],
+        "wrong_top": [{problem, knowledge, count}],   # 错题 Top3（按人数降序）
+        "blank_top": [{problem, knowledge, count}],   # 未作答 Top3
+      }
+    """
+    from collections import Counter
+    n = len(recs)
+
+    # ---- 出勤分布（与 resolve_attendance 同口径）----
+    present = sum(1 for r in recs if r.get("is_attend"))
+    playback = sum(1 for r in recs if (not r.get("is_attend")) and r.get("is_playback"))
+    absent = n - present - playback
+    attend = {
+        "present": present, "playback": playback, "absent": absent,
+        "rate": round(present * 100 / n) if n else 0,
+    }
+
+    # ---- 小黑板作答汇总（正确率 = Σ做对 ÷ Σ全部题）----
+    participants = sum(1 for r in recs if r.get("has_bb"))
+    sum_total = sum((r.get("qc") or {}).get("n_total") or 0 for r in recs)
+    sum_correct = sum((r.get("qc") or {}).get("n_correct") or 0 for r in recs)
+    sum_wrong = sum((r.get("qc") or {}).get("n_wrong") or 0 for r in recs)
+    sum_blank = sum((r.get("qc") or {}).get("n_blank") or 0 for r in recs)
+    blackboard = {
+        "participants": participants,
+        "rate": round(participants * 100 / n) if n else 0,
+        "n_total": sum_total, "n_correct": sum_correct,
+        "n_wrong": sum_wrong, "n_blank": sum_blank,
+        "accuracy": accuracy_value(sum_correct, sum_total),
+        "accuracy_pct": round(sum_correct * 100 / sum_total) if sum_total else None,
+    }
+
+    # ---- 评级与作业 ----
+    grades = Counter((r.get("qc") or {}).get("grade") for r in recs)
+    # 现状接口未提供 stars / homework（parse_analysis 返回 None）：
+    # 全无数据时显示「—」，不得显示 0 / 0%（0% 会误导为「都没交作业」）
+    hw_known = any((r.get("qc") or {}).get("homework") for r in recs)
+    hw_submitted = (sum(1 for r in recs
+                        if (r.get("qc") or {}).get("homework") == "已提交")
+                    if hw_known else None)
+    stars_known = any((r.get("qc") or {}).get("stars") for r in recs)
+    stars_total = (sum(((r.get("qc") or {}).get("stars") or 0) for r in recs)
+                   if stars_known else None)
+    grade_hw = {
+        "A": grades.get("A", 0), "B-A": grades.get("B-A", 0),
+        "B": grades.get("B", 0), "none": grades.get(None, 0),
+        "hw_submitted": hw_submitted,
+        "hw_rate": (round(hw_submitted * 100 / n) if (hw_submitted is not None and n) else None),
+        "stars_total": stars_total,
+    }
+
+    # ---- 全员明细表（按学员顺序，与姓名切换一致）----
+    roster = []
+    for r in recs:
+        q = r.get("qc") or {}
+        n_tot = q.get("n_total") or 0
+        n_cor = q.get("n_correct") or 0
+        roster.append({
+            "name": r.get("name") or "",
+            "attend": _attend_label(r),
+            "bb": "已作答" if r.get("has_bb") else "未参与",
+            "n_total": n_tot, "n_correct": n_cor,
+            "n_wrong": q.get("n_wrong") or 0, "n_blank": q.get("n_blank") or 0,
+            "accuracy": accuracy_value(n_cor, n_tot),
+            "grade": _grade_short(q.get("grade")),
+            "homework": ("已提交" if q.get("homework") == "已提交"
+                         else ("未提交" if q.get("homework") else "—")),
+        })
+
+    # ---- 题目级共性：错题 Top3 / 未作答 Top3（按题名聚合「人数」，同一学员去重）----
+    def _top(bucket: str) -> list:
+        cnt, know = Counter(), {}
+        for r in recs:
+            seen = set()
+            for it in (r.get("problem_items") or []):
+                if it.get("bucket") != bucket:
+                    continue
+                prob = (it.get("problem") or "").strip()
+                if not prob or prob == "本轮原题" or prob in seen:
+                    continue
+                seen.add(prob)
+                cnt[prob] += 1
+                kn = (it.get("knowledge") or "").strip()
+                if kn and prob not in know:
+                    know[prob] = kn
+        return [{"problem": prob, "knowledge": know.get(prob, ""), "count": c}
+                for prob, c in sorted(cnt.items(), key=lambda kv: (-kv[1], kv[0]))[:3]]
+
+    wrong_top, blank_top = _top("wrong"), _top("blank")
+    return {
+        "n_students": n,
+        "attend": attend,
+        "blackboard": blackboard,
+        "grade_hw": grade_hw,
+        "roster": roster,
+        "wrong_top": wrong_top,
+        "blank_top": blank_top,
+        "has_top": bool(wrong_top or blank_top),
+        "history": history or {"sessions": [], "by_student": {}},
+    }
