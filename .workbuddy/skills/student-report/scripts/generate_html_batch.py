@@ -548,6 +548,7 @@ table.ov-roster td.ov-c { text-align:center; }
   text-align:center; padding:12px 6px; }
 .metric-val { font-size:20px; font-weight:700; line-height:1.3; }
 .metric-lbl { font-size:11px; color:#8A9299; margin-top:3px; letter-spacing:.5px; }
+.metric-pct { font-size:13px; font-weight:600; margin-left:4px; opacity:.72; }
 .card { background:#fff; border:1px solid #E6EAEE; border-radius:12px; padding:16px 18px;
   margin-bottom:16px; }
 .card-title { font-size:16px; font-weight:700; color:#2B2F33; margin-bottom:10px;
@@ -938,8 +939,18 @@ PAGE_JS_HEAD = """
 OV_NUMS = ["一", "二", "三", "四", "五", "六", "七", "八"]
 
 
-def _ov_metric(val, label, color, key=None):
-    """概览指标卡（大号彩色数字 + 小灰标签）；key 供报告质检读取。"""
+def _ov_metric(val, label, color, key=None, pct=None):
+    """概览指标卡（大号彩色数字 + 小灰标签）；key 供报告质检读取。
+
+    v3.1：pct 可选，在数字右侧显示百分比（如评级卡「10 25%」）；
+    data-ov 仅包住数字本身，保持质检 _ov_val 读取纯数字。
+    """
+    if pct is not None:
+        da = f' data-ov="{esc(key)}"' if key else ""
+        return (f'<div class="metric"><div class="metric-val" style="color:{esc(color)}">'
+                f'<span{da}>{esc(str(val))}</span>'
+                f'<span class="metric-pct">{esc(str(pct))}%</span></div>'
+                f'<div class="metric-lbl">{esc(label)}</div></div>')
     da = f' data-ov="{esc(key)}"' if key else ""
     return (f'<div class="metric"><div class="metric-val"{da} style="color:{esc(color)}">'
             f'{esc(str(val))}</div><div class="metric-lbl">{esc(label)}</div></div>')
@@ -1063,19 +1074,23 @@ def render_class_overview_html(ov: dict, lesson: dict, product_name: str,
     # 二、小黑板作答情况（正确率 = 做对 ÷ 全部题；第二排为评级分布 3 档）
     # v2.7：去掉「评级与作业」标签与「课堂星星合计 / 作业提交率」两张空卡（接口不提供数据，整张都是「—」）
     none_txt = f"另有 {gh['none']} 人本讲无小黑板作答记录（未评级）。" if gh["none"] else ""
-    grade_note = f'<div class="ov-note">{none_txt}</div>' if none_txt else ""
+    gbase = (gh.get("grade_pct")
+             or {k: (round(gh[k] * 100 / bb['participants']) if bb['participants'] else 0)
+                 for k in ("A", "B-A", "B")})
+    grade_note = ('<div class="ov-note">评级占比 = 该评级人数 ÷ 有效作答人数（未评级不计）。'
+                  + none_txt + '</div>')
     sections.append(("小黑板作答情况", f"""
       <div class="metrics">
         {_ov_metric(bb['participants'], '有效作答人数', '#067A45', 'bb-participants')}
-        {_ov_metric(str(bb['rate']) + '%', '参与率', '#067A45', 'bb-rate')}
+        {_ov_metric(str(bb['rate']) + '%', '动手率', '#067A45', 'bb-rate')}
         {_ov_metric(bb['n_total'], '全班总题数', '#0AA860', 'bb-total')}
         {_ov_metric(bb['accuracy'], '班级正确率', _acc_color(bb['accuracy']), 'bb-accuracy')}
       </div>
-      <div class="ov-note">作答正确 <span data-ov="bb-correct">{bb['n_correct']}</span> 题、有错需订正 <span data-ov="bb-wrong">{bb['n_wrong']}</span> 题、未作答 <span data-ov="bb-blank">{bb['n_blank']}</span> 题；参与率 = 有效作答人数 ÷ 全班应到人数；班级正确率 = 做对题数 ÷ 全部题数（未作答计入分母）。</div>
+      <div class="ov-note">作答正确 <span data-ov="bb-correct">{bb['n_correct']}</span> 题、有错需订正 <span data-ov="bb-wrong">{bb['n_wrong']}</span> 题、未作答 <span data-ov="bb-blank">{bb['n_blank']}</span> 题；动手率 = 有效作答人数 ÷ 全班应到人数；班级正确率 = 做对题数 ÷ 全部题数（未作答计入分母）。</div>
       <div class="metrics ov-grades">
-        {_ov_metric(gh['A'], 'A 级（优秀）', '#0AA860', 'grade-a')}
-        {_ov_metric(gh['B-A'], 'B-A 级（良好偏上）', '#0AA860', 'grade-ba')}
-        {_ov_metric(gh['B'], 'B 级（继续加油）', '#D08A3E', 'grade-b')}
+        {_ov_metric(gh['A'], 'A 级（优秀）', '#0AA860', 'grade-a', pct=gbase['A'])}
+        {_ov_metric(gh['B-A'], 'B-A 级（良好偏上）', '#0AA860', 'grade-ba', pct=gbase['B-A'])}
+        {_ov_metric(gh['B'], 'B 级（继续加油）', '#D08A3E', 'grade-b', pct=gbase['B'])}
       </div>
       {grade_note}"""))
 

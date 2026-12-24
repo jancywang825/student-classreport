@@ -787,7 +787,7 @@ def build_class_overview(recs: list, history: dict | None = None) -> dict:
         "n_students": int,
         "attend": {present, playback, absent, rate},
         "blackboard": {participants, rate, n_total, n_correct, n_wrong, n_blank, accuracy},
-        "grade_hw": {A, B-A, B, none, hw_submitted, hw_rate, stars_total},
+        "grade_hw": {A, B-A, B, none, grade_pct, hw_submitted, hw_rate, stars_total},
         "roster": [{name, attend, bb, n_total, n_correct, n_wrong, n_blank, accuracy, grade, homework}],
         "wrong_top": [{problem, knowledge, count}],   # 错题 Top3（按人数降序）
         "blank_top": [{problem, knowledge, count}],   # 未作答 Top3
@@ -831,9 +831,13 @@ def build_class_overview(recs: list, history: dict | None = None) -> dict:
     stars_known = any((r.get("qc") or {}).get("stars") for r in recs)
     stars_total = (sum(((r.get("qc") or {}).get("stars") or 0) for r in recs)
                    if stars_known else None)
+    graded_total = sum(grades.get(k, 0) for k in ("A", "B-A", "B"))
+    grade_pct = {k: (round(grades.get(k, 0) * 100 / graded_total) if graded_total else 0)
+                 for k in ("A", "B-A", "B")}
     grade_hw = {
         "A": grades.get("A", 0), "B-A": grades.get("B-A", 0),
         "B": grades.get("B", 0), "none": grades.get(None, 0),
+        "grade_pct": grade_pct,
         "hw_submitted": hw_submitted,
         "hw_rate": (round(hw_submitted * 100 / n) if (hw_submitted is not None and n) else None),
         "stars_total": stars_total,
